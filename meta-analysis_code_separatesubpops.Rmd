@@ -3,13 +3,18 @@ title: "meta-analysis_code"
 output: word_document
 ---
 
-# to do: re-run T. urticae multiple strains RMD - ask Siebe to run it
+# to do: 
+re-run T. urticae multiple strains RMD - ask Siebe to run it
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE)
+```
 
 # Methods
 
 ## Species with multiple strains
 
-For several species, data was collected on multiple strains/subpopulations. These were included as separate estimates in the meta-analysis if the sample size was >= 5 for all strain/temperature treatment combinations. Only *Aphanomyces euteiches* and *Tetranychus urticae* met this criterion. For all other species using multiple strains, we combined data from all strains into one estimate. Note that two species (*Tetrahymena thermophila* and *Tetranychus cinnabarinus*) were replicated across two different research groups, and the estimates from each group are treated as separate. Species is included as a random effect in the meta-regression model, to account for multiple estimates for some species.
+For several species, data was collected on multiple strains/subpopulations. These were included as separate estimates in the meta-analysis if the sample size was >= 5 for all strain/temperature treatment combinations. Only *Aphanomyces euteiches* and *Tetranychus urticae* met this criterion. For all other species using multiple strains, we combined data from all strains into one estimate. Note that two species (*Tetrahymena thermophila* and *Tetranychus cinnabarinus* - **No longer using UGhent data for cinnabarinus?**) were replicated across two different research groups, and the estimates from each group are treated as separate. Species is included as a random effect in the meta-regression model, to account for multiple estimates for some species.
 
 
 
@@ -19,12 +24,17 @@ library(mgsub)
 library(esc)
 library(metafor)
 library(lme4)
+library(emmeans)
 ```
 
 ```{r moderators, echo = F}
 
 # sample sizes
 d_sampleN <- read.csv("./outputs/separatepops/Sample_sizes_separatepops.csv", header = T)
+
+# research group
+
+d_instit <- read.csv("./outputs/group_species.csv")
 
 # moderators
 ## Tmax
@@ -214,7 +224,8 @@ d_g_fitness <- d_g_fitness_OH %>%
          "var_fitness" = "var"
         ) %>%
   left_join(d_mods, by = c("species_site", "Genus", "species")) %>%
-  left_join(subset(d_Tmax, select = c(study_strain, Tmax, SE_Tmax, SD_Tmax)), by = "study_strain")
+  left_join(subset(d_Tmax, select = c(study_strain, Tmax, SE_Tmax, SD_Tmax)), by = "study_strain") %>%
+  left_join(d_instit, by = "species_site")
 
 
 
@@ -295,61 +306,204 @@ d_OR_dispersal <- d_OR_dispersal_OH %>%
          "totaln_dispersal" = "totaln"
          ) %>%
   left_join(d_mods, by = c("species_site", "Genus", "species")) %>%
-  left_join(subset(d_Tmax, select = c(study_strain, Tmax, SE_Tmax, SD_Tmax)), by = "study_strain")
+  left_join(subset(d_Tmax, select = c(study_strain, Tmax, SE_Tmax, SD_Tmax)), by = "study_strain") %>%
+  left_join(d_instit, by = "species_site")
 
 
+d_OR_dispersal$var_dispersal <- with(d_OR_dispersal, I(se_dispersal)^2)
 
+
+```
+
+
+```{r randomstructure}
+
+# random effects models
+
+# fitness
+m_fitness_full_re <- rma.mv(yi = es_fitness, 
+                            V = var_fitness, 
+                            random = list(~ 1 | species_site, ~1 |Group, ~1|Taxonomic.group/species), 
+                            method = "REML",
+                            data = d_g_fitness)# model with no intercept
+
+m_fitness_red_re <- rma.mv(yi = es_fitness, 
+                           V = var_fitness, 
+                           random = list(~1 |Group, ~1|Taxonomic.group/species), 
+                           method = "REML",
+                           data = d_g_fitness)
+
+anova(m_fitness_full_re, m_fitness_red_re)
+# reduced model - without species_site - has lower AICc
+
+m_fitness_red2_re <- rma.mv(yi = es_fitness, 
+                            V = var_fitness, 
+                            random = list(~1|Taxonomic.group/species), 
+                            method = "REML",
+                            data = d_g_fitness)
+
+anova(m_fitness_red_re, m_fitness_red2_re)
+# marginal difference, but reduced model has higher AICc, so keeping Group as a random effect for fitness model
+
+
+# dispersal
+
+# excluding estimates with extraordinarily high variance in the estimated dispersal OR because model doesn't converge
+d_OR_dispersal_sub <- subset(d_OR_dispersal, se_dispersal< 4000)
+
+m_dispersal_full_re <- rma.mv(yi = OR_dispersal, 
+                            V = var_dispersal, 
+                            random = list(~ 1 | species_site, ~1 |Group, ~1|Taxonomic.group/species), 
+                            method = "REML",
+                            data = d_OR_dispersal_sub)# model with no intercept
+
+m_dispersal_red_re <- rma.mv(yi = OR_dispersal, 
+                            V = var_dispersal,  
+                           random = list(~1 |Group, ~1|Taxonomic.group/species), 
+                           method = "REML",
+                           data = d_OR_dispersal_sub)
+
+anova(m_dispersal_full_re, m_dispersal_red_re)
+# reduced model has lower AICc; removing species_site for dispersal analysis
+
+m_dispersal_red2_re <- rma.mv(yi = OR_dispersal, 
+                            V = var_dispersal,  
+                           random = list(~1|Taxonomic.group/species), 
+                           method = "REML",
+                           data = d_OR_dispersal_sub)
+
+anova(m_dispersal_red_re, m_dispersal_red2_re)
+# full model has significantly lower AICc; keeping Group in dispersal analysis
+
+# conclusion: fitness and dispersal have same random effects structure: Group and species nested within taxonomic group
 
 ```
 
 ## Meta-analytical models
 
-To explore the fitness differences temperature treatments (comparing optimal with cool, and optimal with hot), We fit a meta-regression random effects model using Hedge's g estimates. Study site and species nested within taxonomic group were included as random effects (**note: research group is not included as a random effect atm**). We also used moderators to test hypotheses about the sources of variation in the effects of temperature on fitness. Moderators were:
+We first fit random effects models (REML) for fitness effect size and dispersal effect size to determine which random effects were important. Species_site did not explain significant amounts of variation and so was removed from the model. We retained research group and species nested within taxonomic group.
 
-1) temperature variation: the level of spatial variation in temperature in the environment the organism has lived in for the last several generations; each species was classified by researchers as living in homogenous or hetergenous environments.  
-2) competition strength: the density of conspecifics in the experimental mesocosms, relative to the estimated carrying capacity; researchers classified each species as experiencing "low" or "moderate" competition (we kept density under carrying capacity, so no species experienced high competition).  
-3) Tcrit(hi)  
-4) source of organisms (lab organism or collected from the field). 
-5) dispersal assay duration (length of the dispersal assay relative to the generation time of the organism).  
+Random effects
+1) species_site: multiple estimates made on the same species by the same research group  
+2) Research group: each research group generated multiple estimates  
+3) species: different from species_site because some species are replicated across research groups (nested within taxonomic group)  
+4) taxonomic group (arthropod, algae, etc.)  
 
 
+We then tested for fitness differences among the temperature treatments (comparing optimal with cool, and optimal with hot) using a meta-regression mixed effects model with Hedge's g estimates as the response.
+
+We tested for differences in dispersal among temperature treatments (comparing optimal with cool and optimal with hot) using a meta-regression mixed effects model with odds ratios as the response variable.
+
+We included moderators to test hypotheses about the sources of variation in the effects of temperature on fitness and on dispersal. Moderators were:  
+
+1) fitness effect size: Hedge's g for the difference between hot/cold and optimal fitness 
+2) temperature variation: the level of spatial variation in temperature in the environment the organism has lived in for the last several generations; each species was classified by researchers as living in homogenous or hetergenous environments.  
+3) competition strength: the density of conspecifics in the experimental mesocosms, relative to the estimated carrying capacity; researchers classified each species as experiencing "low" or "moderate" competition (we kept density under carrying capacity, so no species experienced high competition).  
+4) Tcrit(hi)  
+5) source of organisms (lab organism or collected from the field). 
+6) dispersal assay duration (length of the dispersal assay relative to the generation time of the organism).  
+
+**issue** many of the moderators are confounded:
+- Source and Competition strength
+- source and temperature variation
+- source and dispersal assay duration
+
+We also included the two-way interactions between fitness effect size and treatment group (hot or cold) and Tcrit(hi) and treatment group.
+
+# Results
+
+Hot and cold temperatures conferred significantly lower fitness than the optimal temperature *(this isn't really a result, we forced this to be true).*
+
+Competition strength also influenced fitness - organisms experiencing moderate competition had lower fitness than organisms experiencing no competition, overall (note that higher positive values on the es_fitness axis indicates a stronger different from optimum and therefore lower fitness).
 
 ```{r fitnessmeta}
+# mixed effects metaregression model with mods = Temp.group only
 
-# random effects metaanalytical model
 
-m_fitness_meta <- rma.mv(yi = es_fitness, V = var_fitness, random = list(~ 1 | species_site, ~1|Taxonomic.group/species), mods = ~ -1 + Temp.group, data = d_g_fitness)# model with no intercept
+m_fitness_meta_plot <- rma.mv(yi = es_fitness, 
+                         V = var_fitness, 
+                         random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
+                         mods = ~ -1 + Temp.group, # model with no intercept
+                         data = d_g_fitness)
 
-summary(m_fitness_meta)
+summary(m_fitness_meta_plot)
 
-p_fitness_meta <- unique(as.data.frame(predict(m_fitness_meta)))
-p_fitness_meta$Temp.group <- c("cold", "hot") 
+p_fitness_meta_plot <- unique(as.data.frame(predict(m_fitness_meta_plot)))
+p_fitness_meta_plot$Temp.group <- c("cold", "hot") 
 
 ggplot()+
   geom_point(data = d_g_fitness, aes(x = es_fitness, y = study_strain, col = Temp.group, size = sample.size))+
   geom_errorbarh(data = d_g_fitness, aes(xmin = es_fitness - se_fitness, xmax = es_fitness + se_fitness, y = study_strain))+
   geom_vline(xintercept = 0, lty = 2)+
-  geom_vline(data = p_fitness_meta, aes(xintercept = pred, col = Temp.group), size = 1.5)+
-  geom_rect(data = p_fitness_meta, aes(xmin = ci.lb, xmax = ci.ub, ymin = -Inf, ymax = Inf, fill = Temp.group), alpha = 0.2)+
+  geom_vline(data = p_fitness_meta_plot, aes(xintercept = pred, col = Temp.group), size = 1.5)+
+  geom_rect(data = p_fitness_meta_plot, aes(xmin = ci.lb, xmax = ci.ub, ymin = -Inf, ymax = Inf, fill = Temp.group), alpha = 0.2)+
   scale_color_manual(values = c("lightblue", "red"))+
   scale_fill_manual(values = c("lightblue", "red"))+
   facet_wrap(~Temp.group)+
   theme_classic()
+
+
+# mixed effects metaregression model with all mods
+m_fitness_meta_full <- rma.mv(yi = es_fitness, 
+                         V = var_fitness, 
+                         random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
+                         mods = ~ -1 + Temp.group + Source + Dispersal.assay.duration + Competition.strength + Temperature.variation, # model with no intercept
+                         method = "ML",
+                         data = d_g_fitness)
+
+
+
+# only Competition strength and temperature treatment significantly influence fitness
+m_fitness_meta <- rma.mv(yi = es_fitness, 
+                         V = var_fitness, 
+                         random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
+                         mods = ~ -1 + Temp.group + Competition.strength, # model with no intercept
+                         method = "ML",
+                         data = d_g_fitness)
+summary(m_fitness_meta)
+
+
+p_fitness_meta <- unique(as.data.frame(predict(m_fitness_meta, addx = T)))
+p_fitness_meta$Temp.group <- with(p_fitness_meta, ifelse(X.Temp.groupcold == 1, "cold", "hot"))
+p_fitness_meta$Competition.strength <- with(p_fitness_meta, ifelse(X.Competition.strengthmoderate == 1, "moderate", "low"))
+
+ggplot()+
+  geom_point(data = d_g_fitness, aes(x = es_fitness, y = study_strain, col = Temp.group, size = sample.size))+
+  geom_errorbarh(data = d_g_fitness, aes(xmin = es_fitness - se_fitness, xmax = es_fitness + se_fitness, y = study_strain))+
+  geom_vline(xintercept = 0, lty = 2)+
+  geom_vline(data = p_fitness_meta, aes(xintercept = pred, col = Temp.group, lty = Competition.strength), size = 1.5)+
+  geom_rect(data = p_fitness_meta, aes(xmin = ci.lb, xmax = ci.ub, ymin = -Inf, ymax = Inf, fill = Temp.group, group= Competition.strength), alpha = 0.2)+
+  scale_color_manual(values = c("lightblue", "red"))+
+  scale_fill_manual(values = c("lightblue", "red"))+
+  facet_wrap(~Temp.group)+
+  theme_classic()
+
+
 ```
 
 ```{r fitnessforest, echo = F, fig.width = 6.5}
 
-forest(m_fitness_meta, slab = d_g_fitness$study_strain, addcred = TRUE, main = "Fitness: Opt vs Hot, Opt vs Cold")
+fitness_forest <- forest(m_fitness_meta, slab = d_g_fitness$study_strain, addcred = TRUE, main = "Fitness: Opt vs Hot, Opt vs Cold")
+
+
+```
+
+```{r dfitdisp}
+
+# dataset with fitness and dispersal data
+
+d_fitdispcontr <- full_join(d_g_fitness, d_OR_dispersal)
+d_fitdispcontr$HILO <- with(d_fitdispcontr, ifelse(Temp.contr == "OH" | Temp.contr == "OMH", "hot", "cold"))
 
 
 ```
 
 
-```{r fitdispcontr}
+```{r fitdispcontrallsppplot, caption = "Figure. Dispersal effect size (opt vs cold or opt vs hot) +/- s.e. as a function of the associated fitness effect size +/- s.e. This plot includes all 16 species that were measured in the experiment. Some of the *Tetranychus* species have very high variance around the dispersal effect size and were excluded from the final analysis. Each point represents an estimate; species can be represented in multiple points on the same panel if both non-optimal temperature treatments were hot (or cold) and because some species were replicated across multiple labs."}
 
-d_fitdispcontr <- full_join(d_g_fitness, d_OR_dispersal)
-d_fitdispcontr$HILO <- with(d_fitdispcontr, ifelse(Temp.contr == "OH" | Temp.contr == "OMH", "hot", "cold"))
 
+
+library(scales)
 # note -es so that when hot/cold have high fitness, "relative fitness" is greater
 ggplot(d_fitdispcontr, aes(x = es_fitness, y = OR_dispersal, col = HILO, fill = HILO, size = totaln_dispersal))+
   geom_point(pch = 1)+
@@ -357,50 +511,175 @@ ggplot(d_fitdispcontr, aes(x = es_fitness, y = OR_dispersal, col = HILO, fill = 
   geom_errorbarh(aes(xmax = es_fitness + se_fitness, xmin = es_fitness - se_fitness), width = 0, size = 0.5)+
   geom_smooth(data = d_fitdispcontr, method = "lm", se = F, alpha = 0.1)+
   geom_hline(yintercept = 0, lty = 2)+
-  scale_y_continuous("Dispersal effect size (relative to opt)", limits = c(-24,2))+
+  scale_y_continuous("Dispersal effect size (relative to opt)", trans = pseudo_log_trans(base = 10), breaks = c(-1000, -100, -10, -1, 0, 1, 10, 100, 1000)) +
   scale_x_continuous("Fitness effect size (relative to opt)")+
   scale_color_manual("", values = c("red", "blue"), limits = c("hot", "cold"))+
   scale_fill_manual("", values = c("red", "blue"), limits = c("hot", "cold"))+
+  geom_text(aes(label = species_site), vjust = -0.5)+
   guides(size = "none")+
-  theme_classic(base_size = 20)
+  theme_classic(base_size = 20)+
+  facet_wrap(~HILO)
+
+```
 
 
+```{r cleanfitdispcontr}
+# excluding the Ghent group species (all Tetranychus) who have extremely high variance around the dispersal estimate
 
+d_fitdisp_clean <- na.omit(subset(d_fitdispcontr, Group != "Ghent", select = c(OR_dispersal, se_dispersal, var_dispersal, species_site, Taxonomic.group, es_fitness, se_fitness, var_fitness, HILO, species, Source, Dispersal.assay.duration, Competition.strength, Temperature.variation, Tmax, totaln_dispersal, Temp.contr, Group)))
+
+
+d_fitdisp_clean$species_site <- as.factor(d_fitdisp_clean$species_site)
+
+```
+
+```{r metareg}
 # metaregression with hot and cold together
 # plan for testing moderators:
-##1) choose four moderators: 
-### Testing biological hypotheses about what is driving dispersal: Temp variation, and Competition strength, Tmax
+##1) choose smaller number of moderators we expect to be important: 
+### Testing biological hypotheses about what is driving dispersal: Temp variation, and Competition strength
 ### Testing hypotheses about methods that might influence estimate of effect size: Source, Dispersal.assay.duration
-##2) remove if not significant
+##2) conduct model selection (using dredge or MetaForest)
 
-m_fitdispcontr_meta <- rma.mv(yi = OR_dispersal, V = I(se_dispersal)^2, random = list(~ 1 | species_site, ~1|Taxonomic.group/species), mods = ~es_fitness * HILO + Source, data = na.omit(subset(d_fitdispcontr, select = c(OR_dispersal, se_dispersal, species_site, Taxonomic.group, es_fitness, HILO, species, Source))))
 
-# plotting
-newmods <- rbind(expand.grid("es_fitness" = seq(min(subset(d_fitdispcontr, HILO == "cold")$es_fitness, na.rm = T), max(subset(d_fitdispcontr, HILO == "cold")$es_fitness, na.rm = T), length.out = 10), "HILO" = c("cold"), "Source" = c("field", "lab")),
-                 expand.grid("es_fitness" = seq(min(subset(d_fitdispcontr, HILO == "hot")$es_fitness, na.rm = T), max(subset(d_fitdispcontr, HILO == "hot" & es_fitness < 30)$es_fitness, na.rm = T), length.out = 10), "HILO" = c("hot"), "Source" = c("field", "lab"))
-)
+m_fitdisp_meta_full <- rma.mv(yi = OR_dispersal, 
+                              V = var_dispersal, 
+                              random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
+                              mods = ~ es_fitness + HILO + es_fitness:HILO, 
+                              data = d_fitdisp_clean,
+                              method = "ML")
+# interaction between Tmax and HILO not significant
+# source is strongly confounded with temperature variation, competition strength, dispersal assay duration; including source; not significant; removing
+# limiting to a small number of moderators for now; many CAN be significant but this is often based on a small number of species
 
-newX <- model.matrix(~ 0+ es_fitness * HILO + Source, data = newmods)
-newX <- newX[, -2]
-predict_meta <- cbind(newmods[1:40,], predict(m_fitdispcontr_meta, newmods = newX))
+summary(m_fitdisp_meta_full)
+# es_fitness * HILO (main and interactive effects) are consistently significant
 
-ggplot(subset(d_fitdispcontr, study_strain != "Tetranychus.turkestani" & study_strain != "Tetranychus.cinnabarinus"), aes(x = es_fitness, y = OR_dispersal, col = HILO, fill = HILO))+
-  geom_point(aes(size = totaln_dispersal), pch = 1)+
+
+```
+
+## Heterogeneity
+In the full model for dispersal, QE (variance in effects sizes after considering moderators) is high (p < 0.0001).
+Are we interested in estimating other heterogeneity metrics?
+
+
+```{r esfitnessHILOplot, caption = "Figure 1. Dispersal effect size (opt vs cold or opt vs hot) +/- s.e. as a function of the associated fitness effect size +/- s.e. Each point represents an estimate; species can be represented in multiple points on the same panel if both non-optimal temperature treatments were hot (or cold) and because some species were replicated across multiple labs. Regression lines are OLS (predicted fits should replace, once we finalize model). Note that x-axis range varies between panels."}
+
+# note -es so that when hot/cold have high fitness, "relative fitness" is greater
+ggplot(d_fitdisp_clean, aes(x = es_fitness, y = OR_dispersal, col = HILO, fill = HILO))+
+  geom_point(pch = 1, aes(size = totaln_dispersal))+
   geom_errorbar(aes(ymax = OR_dispersal + se_dispersal, ymin = OR_dispersal - se_dispersal), width = 0, size = 0.5)+
   geom_errorbarh(aes(xmax = es_fitness + se_fitness, xmin = es_fitness - se_fitness), width = 0, size = 0.5)+
-  geom_line(data = predict_meta, aes(x = es_fitness, y = pred, col = HILO, lty = Source))+
+  geom_smooth(method = "lm", se = F, alpha = 0.1)+
   geom_hline(yintercept = 0, lty = 2)+
-  scale_y_continuous("Dispersal effect size (relative to opt)", limits = c(-24,2))+
+  scale_y_continuous("Dispersal effect size (relative to opt)")+
   scale_x_continuous("Fitness effect size (relative to opt)")+
+  scale_color_manual("", values = c("red", "blue"), limits = c("hot", "cold"))+
+  scale_fill_manual("", values = c("red", "blue"), limits = c("hot", "cold"))+
+  #geom_text(aes(label = species_site), vjust = -0.5)+
+  guides(size = "none")+
+  theme_classic(base_size = 20)+
+  facet_wrap(~HILO, scales = "free_x")
+
+```
+
+
+```{r tmaxHILOplot, caption = "Figure 1. Dispersal effect size (opt vs cold or opt vs hot) +/- s.e. as a function of Tmax +/- S.D. Each point represents an estimate; species can be represented in multiple points on the same panel if both non-optimal temperature treatments were hot (or cold) and because some species were replicated across multiple labs. Regression lines are OLS (predicted fits should replace, once we finalize model). Note that x-axis range varies between panels."}
+
+ggplot(d_fitdisp_clean, aes(x = Tmax, y = OR_dispersal, col = HILO, fill = HILO))+
+  geom_point(pch = 1, aes(size = totaln_dispersal))+
+  geom_errorbar(aes(ymax = OR_dispersal + se_dispersal, ymin = OR_dispersal - se_dispersal), width = 0, size = 0.5)+
+  #geom_errorbarh(aes(xmax = Tmax + SD_Tmax, xmin = Tmax - SD_Tmax), width = 0, size = 0.5)+
+  geom_smooth(method = "lm", se = F, alpha = 0.1)+
+  geom_hline(yintercept = 0, lty = 2)+
+  scale_y_continuous("Dispersal effect size (relative to opt)")+
+  scale_x_continuous("Tmax (C)")+
   scale_color_manual("", values = c("red", "blue"), limits = c("hot", "cold"))+
   scale_fill_manual("", values = c("red", "blue"), limits = c("hot", "cold"))+
   guides(size = "none")+
   theme_classic(base_size = 20)
 
 
-# meta regression
-d_sub <- subset(d_fitdispcontr, HILO == "hot" & study != "Tetranychus.turkestani" & study != "Tetranychus.cinnabarinus")
-d_sub$V_dispersal <- with(d_sub, I(se_dispersal)^2)
+```
+
+
+
+# GLMM of full dataset
+
+```{r GLMM}
+# 1b) Including all species in same GLMM - dispersal ~ temperature
+## note: could do the same for fitness possibly but it makes much less sense because the fitness metrics are so different
+
+formulae <- read.csv(here::here("./outputs/mixedpops/fitness.dispersal.formulas.csv"))
+
+dispersal_rawdata_list <- list.files(path = "./raw_data", pattern = "Phase2_dispersal_")
+# remove Aphanomyces_multiple strains from list
+dispersal_rawdata_list <- dispersal_rawdata_list[-2] 
+
+d_phase2_allspp <- NULL
+for(file in dispersal_rawdata_list){
+  # load files
+  
+  df <- read.csv(paste("./raw_data/", file, sep = ""))
+  name <- gsub(".csv", "", file)
+  study <- str_sub(name, 18)
+  
+  Genus <- sub("\\..*", "", study)
+  d_mods <- read.table(here::here(paste("./outputs/mixedpops/moderators_", study, ".txt", sep = "")))
+  
+  # convert dispersed -> num.disp, num.nondisp
+  if (subset(formulae, study == str_sub(name, 18))$dispersal.formula.simple == "Dispersed ~ Temp.treatment") {
+    df$Num.disp <- df$Dispersed
+    df$total.N <- 1
+  }
+  
+  if (!("Num.nondisp" %in% names(df))) {
+    df$Num.nondisp <- df$total.N - df$Num.disp
+  }
+  
+  df <- subset(df, select = c(Temp.treatment, Temp.value, Num.disp, Num.nondisp))
+  df$Taxonomic.group <- d_mods$Taxonomic.group[1]
+  df$species <- sub("_.*", "", study)
+  df$study <- study
+  
+  # add to full dataset
+  d_phase2_allspp <- bind_rows(d_phase2_allspp, df)
+}
+
+d_phase2_allspp <- within(d_phase2_allspp, Temp.treatment <- relevel(as.factor(Temp.treatment), ref = "opt"))
+d_phase2_allspp$Temp.treatment[d_phase2_allspp$Temp.treatment == "control"] <- "low"
+
+d_phase2_allspp <- d_phase2_allspp %>%
+  rename("species_site" = "study") %>%
+  left_join(d_instit) %>%
+  left_join(d_g_fitness)
+
+# model
+m_trt <- glmer(cbind(Num.disp, Num.nondisp) ~ Temp.treatment + (1|Group) + (1|Taxonomic.group/species), 
+               family = binomial, 
+               data = d_phase2_allspp)
+summary(m_trt)
+drop1(m_trt, test = "Chisq")
+
+predictedy <- as.data.frame(emmeans(m_trt, specs = ~ Temp.treatment, type = "response"))
+
+ggplot(predictedy, aes(x = Temp.treatment, y = prob))+
+  geom_bar(stat = "identity")+
+  geom_errorbar(aes(ymin = asymp.LCL, ymax = asymp.UCL))+
+  scale_x_discrete(limits = c("low", "medium.low", "opt", "medium.high", "high"))+
+  theme_classic()
+# error bars are so huge probably because emmeans doesn't account for random effects, which explain much of the variation. The model including random effects shows significance among treatments. Need to think about whether to do something about the error bars.
+
+emm <- emmeans(m_trt, ~ Temp.treatment)
+
+pairs(emm, adjust = "tukey", type = "response")
+
+```
+
+
+# code archive
+```{r optv, eval = F}
+# opt vs hot
 
 # plan for testing moderators:
 ##1) choose four moderators: 
@@ -462,7 +741,7 @@ forest(m_fitdispcontr_OL_meta, slab = na.omit(subset(d_fitdispcontr, HILO == "co
 
 ```
 
-```{r}
+```{r eval = F}
 dispersal_emmeans_list <- list.files(path = "./outputs/separatepops", pattern = "output_dispersal_emmeans")
 
 d_dispersal_emmeans <- NULL
@@ -488,7 +767,7 @@ ggplot(d_dispersal_emmeans, aes(x = Temp.treatment, y = prob, col = study_strain
 
 ```
 
-```{r}
+```{r optT, eval = F}
 
 dispersal_temp.values_list <- list.files(path = "./raw_data", pattern = "Phase2_dispersal_")
 
@@ -508,20 +787,3 @@ d_topt <- subset(d_dispersal_temp.values, Temp.treatment == "opt", select = c(Te
 colnames(d_topt)[colnames(d_topt) == "Temp.value"] <- "Topt"
 ```
 
-
-```{r dispersalcontrmeta, echo = T}
-
-# outdated - using metaregression models below
-# # join moderator dataset
-# d_dispmeta_OH <- full_join(d_OR_dispersal_OH, d_mods)
-# d_dispmeta_OL <- full_join(d_OR_dispersal_OL, d_mods)
-# 
-# # random effects metaanalytical model
-# 
-# m_dispersalOH <- rma(yi = OR, sei = se, mods = ~Taxonomic.group, data = subset(d_dispmeta_OH, study != "Tetranychus.turkestani" & study != "Tetranychus.cinnabarinus"))
-# 
-# d_dispmeta_OL$V_dispersal <- with(d_dispmeta_OL, I(se)^2)
-# 
-# m_dispersalOL <- rma.mv(yi = OR, V = V_dispersal, random = list(~ 1 | study), mods = ~Taxonomic.group, data = d_dispmeta_OL)
-
-```

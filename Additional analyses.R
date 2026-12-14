@@ -166,7 +166,13 @@ for(file in dispersal_rawdata_list){
 d_phase2_allspp <- within(d_phase2_allspp, Temp.treatment <- relevel(as.factor(Temp.treatment), ref = "opt"))
 d_phase2_allspp$Temp.treatment[d_phase2_allspp$Temp.treatment == "control"] <- "low"
 
-m_trt <- glmer(cbind(Num.disp, Num.nondisp) ~ Temp.treatment + (1|study) + (1|Taxonomic.group/species), family = binomial, data = d_phase2_allspp)
+d_phase2_allspp <- d_phase2_allspp %>%
+  rename("species_site" = "study") %>%
+  left_join(d_instit)
+
+m_trt <- glmer(cbind(Num.disp, Num.nondisp) ~ Temp.treatment + (1|Group) + (1|Taxonomic.group/species), 
+               family = binomial, 
+               data = d_phase2_allspp)
 summary(m_trt)
 drop1(m_trt, test = "Chisq")
 
@@ -178,7 +184,9 @@ ggplot(predictedy, aes(x = Temp.treatment, y = prob))+
   scale_x_discrete(limits = c("low", "medium.low", "opt", "medium.high", "high"))+
   theme_classic()
 
+emm <- emmeans(m_trt, ~ Temp.treatment)
 
+pairs(emm, adjust = "tukey", type = "response")
 
 
 # 2) overall effect of temp on dispersal: how much does dispersal change per degree C? Overall analysis and/or separate hot and cold again
@@ -217,4 +225,28 @@ ggplot(d_phase2_allspp, aes(col = above.below.opt, x = absTdiff, y = Num.disp/(N
 
 m_absdiff.cold <- glmer(cbind(Num.disp, Num.nondisp) ~ absTdiff + (1|study) + (1|Taxonomic.group/species), family = binomial, data = subset(d_phase2_allspp, above.below.opt != "hot"))
 m_absdiff.hot <- glmer(cbind(Num.disp, Num.nondisp) ~ absTdiff + (1|study) + (1|Taxonomic.group/species), family = binomial, data = subset(d_phase2_allspp, above.below.opt != "cold"))
+
+########
+# model selection
+
+library(metafor)
+library(MuMIn)
+# 1. Remove rows with missing data across candidate moderators
+# Models must be fitted to the exact same dataset to be comparable
+d_fitdisp_clean <- na.omit(subset(d_fitdispcontr, select = c(OR_dispersal, se_dispersal, species_site, Taxonomic.group, es_fitness, HILO, species, Source, Dispersal.assay.duration, Competition.strength, Temperature.variation, Tmax)))
+
+full_model <- rma.mv(yi = OR_dispersal, 
+                     V = I(se_dispersal)^2, 
+                     random = list(~ 1 | species_site, ~1|Taxonomic.group/species), 
+                     mods = ~es_fitness * HILO + Source + Tmax + Temperature.variation + Competition.strength + Dispersal.assay.duration, 
+                     data = d_fitdisp_clean,
+                     method = "ML"
+)
+
+# Generate all possible submodels ranked by AICc
+candidates <- dredge(full_model, trace = 2)
+head(candidates, n = 20)
+
+head(attr(candidates, "model.calls"))
+####
 
