@@ -25,6 +25,7 @@ library(esc)
 library(metafor)
 library(lme4)
 library(emmeans)
+library(MuMIn)
 ```
 
 ```{r moderators, echo = F}
@@ -41,7 +42,11 @@ d_instit <- read.csv("./outputs/group_species.csv")
 
 d_Tmax <- read.csv("./outputs/Tmax.csv", header = T)
 d_Tmax$species_site <- sub("_subpop.*$", "", d_Tmax$study_strain)
-d_Tmax$Thi_rel <- with(d_Tmax, Thi_degrees/Tmax)
+d_Tmax$Thi.max_rel <- with(d_Tmax, Thi_degrees/Tmax)
+d_Tmax$Tmedhi.max_rel <- with(d_Tmax, Tmedhi_degrees/Tmax)
+d_Tmax$Thi.opt_rel <- with(d_Tmax, Thi_degrees/Topt_degrees)
+d_Tmax$Tmedhi.opt_rel <- with(d_Tmax, Tmedhi_degrees/Topt_degrees)
+
 
 ## all other moderators
 mods_main_list <- list.files(path = "./outputs/separatepops", pattern = "moderators_")
@@ -225,7 +230,7 @@ d_g_fitness <- d_g_fitness_OH %>%
          "var_fitness" = "var"
         ) %>%
   left_join(d_mods, by = c("species_site", "Genus", "species")) %>%
-  left_join(subset(d_Tmax, select = c(study_strain, Tmax, SE_Tmax, SD_Tmax, Thi_rel)), by = "study_strain") %>%
+  left_join(subset(d_Tmax, select = c(study_strain, Tmax, SE_Tmax, SD_Tmax, Thi.max_rel, Thi.opt_rel, Tmedhi.max_rel, Tmedhi.opt_rel)), by = "study_strain") %>%
   left_join(d_instit, by = "species_site") %>%
   mutate(Dispersal_assay_duration = factor(Dispersal.assay.duration))
 
@@ -394,7 +399,7 @@ Random effects
 Species_site did not explain significant amounts of variation in either model and so was removed from the analysis. We retained research group and species nested within taxonomic group as random intercepts in both the fitness and dispersal models.
 
 
-We then tested for fitness differences among the temperature treatments (comparing optimal with cool, and optimal with hot) using a meta-regression mixed effects model (using ML) with Hedge's g estimates as the response.
+We then tested for fitness differences among the temperature treatments (comparing optimal with cool, and optimal with hot) using a meta-regression mixed effects model fitted via maximum likelihood using the 'rma.mv' function in the *metafor* package, with Hedge's g estimates as the response.
 
 We tested for differences in dispersal among temperature treatments (comparing optimal with cool and optimal with hot) using a meta-regression mixed effects model (using ML) with odds ratios as the response variable.
 
@@ -409,15 +414,39 @@ We included moderators to test hypotheses about the sources of variation in the 
 
 And for the dispersal model only: 
 6) fitness effect size: Hedge's g for the difference between hot/cold and optimal fitness 
+7) interaction between fitness effect size and temperature treatment (hot or cold).
 
+## Estimating heterogeneity
 
-We also included the two-way interactions between fitness effect size and treatment group (hot or cold) and Tcrit(hi) and treatment group.
+We estimated the amount of heterogeneity (I^2) that could be accounted for by between-species, between-taxonomic groups, and between-research groups effects.
+
+```{r I2function}
+funct_I2 <- function(model) {
+  # function sourced from https://www.metafor-project.org/doku.php/tips:i2_multilevel_multivariate
+  # and modified to add the names of the variables
+  W <- diag(1 / model$vi)
+  X <- model$X
+  P <- W - W %*% X %*% solve(t(X) %*% W %*% X) %*% t(X) %*% W
+  total_I2 <- 100 * sum(model$sigma2) / (sum(model$sigma2) + (model$k - model$p) / sum(diag(P)))
+  # this is how much of the total variance can be attributed to the total value of heterogeneity
+  # we can break it down to how much of the total var can be attributed to between and within cluster heterogeneity
+  separated_I2 <- 100 * model$sigma2 / (sum(model$sigma2) + (model$k - model$p) / sum(diag(P)))
+  results <- data.frame(
+    I2_names = c("Total I2", model$s.names),
+    I2 = c(total_I2, separated_I2), row.names = NULL
+  )
+
+  return(results)
+}
+```
+
 
 # Results
 
 Hot and cold temperatures conferred significantly lower fitness than the optimal temperature *(this isn't really a result, we forced this to be true).*
 
-Competition strength also influenced fitness - organisms experiencing moderate competition had lower fitness than organisms experiencing no competition, overall (note that higher positive values on the es_fitness axis indicates a stronger different from optimum and therefore lower fitness).
+Competition strength also influenced fitness - organisms experiencing moderate competition had lower fitness than organisms experiencing no competition, overall (note that higher positive values on the es_fitness axis indicates a stronger difference from optimum and therefore lower fitness).
+
 
 ```{r fitnessmeta}
 d_g_fitness <- subset(d_g_fitness, Group != "Ghent") # excluding Ghent species from the analysis (doesn't make any qualitative change to the fitness results)
@@ -428,8 +457,6 @@ m_fitness_meta_full <- rma.mv(yi = es_fitness,
                          mods = ~ -1 + Temp.group + Source + Competition.strength + Temperature.variation, # model with no intercept
                          method = "ML",
                          data = d_g_fitness)
-summary(m_fitness_meta_full)
-
 eval(metafor:::.MuMIn)
 
 # AICc model selection using MuMIn dredge function
@@ -452,6 +479,9 @@ summary(m_fitness_meta)
 p_fitness_meta <- unique(as.data.frame(predict(m_fitness_meta, addx = T)))
 p_fitness_meta$Temp.group <- with(p_fitness_meta, ifelse(X.Temp.groupcold == 1, "cold", "hot"))
 p_fitness_meta$Competition.strength <- with(p_fitness_meta, ifelse(X.Competition.strengthmoderate == 1, "moderate", "low"))
+```
+
+```{r fitnessmetaplot, fig.cap = "Figure SX. }
 
 ggplot()+
   geom_point(data = d_g_fitness, aes(x = es_fitness, y = study_strain, col = Temp.group, size = sample.size))+
@@ -459,38 +489,71 @@ ggplot()+
   geom_vline(xintercept = 0, lty = 2)+
   geom_vline(data = p_fitness_meta, aes(xintercept = pred, col = Temp.group, lty = Competition.strength), size = 1.5)+
   geom_rect(data = p_fitness_meta, aes(xmin = ci.lb, xmax = ci.ub, ymin = -Inf, ymax = Inf, fill = Temp.group, group= Competition.strength), alpha = 0.2)+
-  scale_color_manual(values = c("lightblue", "red"))+
-  scale_fill_manual(values = c("lightblue", "red"))+
+  scale_color_manual("Temperature\ntreatment", values = c("lightblue", "red"))+
+  scale_fill_manual("Temperature\ntreatment", values = c("lightblue", "red"))+
+  scale_x_continuous("Fitness effect size (Hedge's g)")+
+  scale_y_discrete("Experiment ID")+
+  scale_size_continuous("Total N")+
+  scale_linetype_discrete("Competition\nstrength")+
   facet_wrap(~Temp.group)+
   theme_classic()
 
 
 ```
 
-```{r fitnessTmaxmeta}
-# exploring Tmax
+```{r dispIsq}
+
+fitnessI2 <- funct_I2(m_fitness_meta)
+```
+
+
+In the model for fitness, QE (variance in effects sizes after considering moderators) is high (p < 0.0001). Total I^2 is 63%, with 58% due to variance among taxonomic groups, 5% due to research group, and a negligible amount due to species.
+
+
+We found no evidence that the magnitude of the fitness effect size for the hot treatment depended on how close the hot treatment was (in degrees C) to the upper thermal limit of the species or to the optimal temperature used in the experiment, though we did not have sufficient power to test this hypothesis.
+
+```{r fitnessTrelmeta}
+# exploring Trel
+
 
 # estimated Thi_rel which is Thi/Tmax, or a measure of how close Thi is to Tmax
 # subsetted data to only look at the hot treatment
 # Thi_rel does not explain a significant amount of variation in the fitness effect size estimate (model selection result is intercept-only model)
 
 # mixed effects metaregression model with all mods
-d_fitnessTmax <- na.omit(subset(d_g_fitness, Temp.group == "hot", select = c(es_fitness, var_fitness, Group, Taxonomic.group, species, Temp.group, Thi_rel, Competition.strength, Source, Temperature.variation)))
+d_fitnessTrel <- na.omit(subset(d_g_fitness, Temp.group == "hot", select = c(es_fitness, var_fitness, Group, Taxonomic.group, species, Temp.contr, Thi.max_rel, Tmedhi.max_rel, Thi.opt_rel, Tmedhi.opt_rel, Competition.strength, Source, Temperature.variation)))
+
+d_fitnessTrel$rel_Thot.Tmax <- with(d_fitnessTrel, ifelse(Temp.contr == "OH", Thi.max_rel, 
+                                                          ifelse(Temp.contr == "OMH", Tmedhi.max_rel,
+                                                                 NA)))
+d_fitnessTrel$rel_Thot.Topt <- with(d_fitnessTrel, ifelse(Temp.contr == "OH", Thi.opt_rel, 
+                                                          ifelse(Temp.contr == "OMH", Tmedhi.opt_rel,
+                                                                 NA)))
 
 m_fitnessTmax_meta_full <- rma.mv(yi = es_fitness, 
                          V = var_fitness, 
                          random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
-                         mods = ~ Thi_rel + Source + Competition.strength + Temperature.variation,
+                         mods = ~ rel_Thot.Tmax + Source,
                          method = "ML",
-                         data = d_fitnessTmax)
+                         data = d_fitnessTrel)
 
 # AICc model selection using MuMIn dredge function
-options(na.action = "na.fail")
 fitnessTmax_dredge <- dredge(m_fitnessTmax_meta_full, trace = 2)
 
 subset(fitnessTmax_dredge, delta < 5)
+##
 
+m_fitnessTopt_meta_full <- rma.mv(yi = es_fitness, 
+                         V = var_fitness, 
+                         random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
+                         mods = ~ rel_Thot.Topt + Source + Temperature.variation,
+                         method = "ML",
+                         data = d_fitnessTrel)
 
+# AICc model selection using MuMIn dredge function
+fitnessTopt_dredge <- dredge(m_fitnessTopt_meta_full, trace = 2)
+
+subset(fitnessTopt_dredge, delta < 5)
 ```
 
 
@@ -546,10 +609,12 @@ d_fitdisp_clean$species_site <- as.factor(d_fitdisp_clean$species_site)
 
 ```
 
+The dispersal effect size depended on the interaction between temperature treatment and fitness effect size. The hot treatment overall had higher dispersal than the optimum treatment, but this effect trended a decline as the fitness costs of the hot treatment increased. The cold treatment overall had lower dispersal than the optimum treatment; this effect trended to incline as the fitness costs of the cold treatment increased. But neither of these slopes is significant.
+
 ```{r metareg}
 # metaregression with hot and cold together
 
-
+d_disp_meta <- na.omit(subset(d_fitdisp_clean, select = c(OR_dispersal, var_dispersal, Group, Taxonomic.group, species, es_fitness, HILO, Source, Competition.strength, t)))
 
 m_disp_meta_full <- rma.mv(yi = OR_dispersal, 
                               V = var_dispersal, 
@@ -561,11 +626,13 @@ m_disp_meta_full <- rma.mv(yi = OR_dispersal,
 summary(m_disp_meta_full)
 
 options(na.action = "na.fail")
-dispersal_dredge <- dredge(m_fitdisp_meta_full, trace = 2)
+dispersal_dredge <- dredge(m_disp_meta_full, trace = 2)
 
 subset(dispersal_dredge, delta < 5)
 
 ###
+
+
 m_disp_meta <- rma.mv(yi = OR_dispersal, 
                               V = var_dispersal, 
                               random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
@@ -577,9 +644,13 @@ summary(m_disp_meta)
 
 ```
 
-## Heterogeneity
-In the full model for dispersal, QE (variance in effects sizes after considering moderators) is high (p < 0.0001).
-Are we interested in estimating other heterogeneity metrics?
+```{r dispIsq}
+
+dispI2 <- funct_I2(m_disp_meta)
+```
+
+
+In the model for dispersal, QE (variance in effects sizes after considering moderators) is high (p < 0.0001). Total I^2 is 82%, with all of that due to variance among species, and virtually none from taxonomic group or research group.
 
 
 ```{r esfitnessHILOplot, caption = "Figure 1. Dispersal effect size (opt vs cold or opt vs hot) +/- s.e. as a function of the associated fitness effect size +/- s.e. Each point represents an estimate; species can be represented in multiple points on the same panel if both non-optimal temperature treatments were hot (or cold) and because some species were replicated across multiple labs. Regression lines are model fits. Note that x-axis range varies between panels."}
@@ -627,6 +698,7 @@ ggplot(d_fitdisp_clean, aes(x = es_fitness, y = OR_dispersal, col = HILO, fill =
 
 ```
 
+We found no evidence that the magnitude of the dispersal effect size for the hot treatment depended on how close the hot treatment was (in degrees C) to the upper thermal limit of the species or to the optimal temperature used in the experiment, though we did not have sufficient power to test this hypothesis.
 
 ```{r dispersalTmaxmeta}
 # exploring Tmax
@@ -637,34 +709,58 @@ ggplot(d_fitdisp_clean, aes(x = es_fitness, y = OR_dispersal, col = HILO, fill =
 
 # mixed effects metaregression model with all mods
 d_dispersalTmax <- na.omit(subset(d_fitdisp_clean, HILO == "hot", select = c(OR_dispersal, var_dispersal, es_fitness, var_fitness, Group, Taxonomic.group, species, Thi_rel, Competition.strength, Source, Temperature.variation, Temp.contr)))
+d_dispersalTrel <- left_join(d_dispersalTmax, d_Tmax)
+
+d_dispersalTrel$rel_Thot.Tmax <- with(d_dispersalTrel, ifelse(Temp.contr == "OH", Thi.max_rel, 
+                                                          ifelse(Temp.contr == "OMH", Tmedhi.max_rel,
+                                                                 NA)))
+d_dispersalTrel$rel_Thot.Topt <- with(d_dispersalTrel, ifelse(Temp.contr == "OH", Thi.opt_rel, 
+                                                          ifelse(Temp.contr == "OMH", Tmedhi.opt_rel,
+                                                                 NA)))
+d_dispersalTrel <- na.omit(d_dispersalTrel)
+
+## relative to optimum
+m_disp_meta_Topt_full <- rma.mv(yi = OR_dispersal, 
+                              V = var_dispersal, 
+                              random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
+                              mods = ~ rel_Thot.Topt + Source + Temperature.variation, 
+                              data = d_dispersalTrel,
+                              method = "ML")
+
+summary(m_disp_meta_Topt_full)
+
+
+
+# AICc model selection using MuMIn dredge function
+dispersalTopt_dredge <- dredge(m_disp_meta_Topt_full, trace = 2)
+
+subset(dispersalTopt_dredge, delta < 5)
+
+# relative to Tmax
 
 m_disp_meta_Tmax_full <- rma.mv(yi = OR_dispersal, 
                               V = var_dispersal, 
                               random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
-                              mods = ~ Thi_rel*Temp.contr + Source + Competition.strength + Temperature.variation, 
-                              data = d_dispersalTmax,
+                              mods = ~ rel_Thot.Tmax + Source + Temperature.variation, 
+                              data = d_dispersalTrel,
                               method = "ML")
 
 summary(m_disp_meta_Tmax_full)
 
 
-
 # AICc model selection using MuMIn dredge function
-options(na.action = "na.fail")
-dispersalTmax_dredge <- dredge(m_disp_meta_Tmax, trace = 2)
+dispersalTmax_dredge <- dredge(m_disp_meta_Tmax_full, trace = 2)
 
 subset(dispersalTmax_dredge, delta < 5)
 
-m_disp_meta_Tmax <- rma.mv(yi = OR_dispersal, 
-                              V = var_dispersal, 
-                              random = list(~ 1 | Group, ~1|Taxonomic.group/species), 
-                              mods = ~ Thi_rel, 
-                              data = d_dispersalTmax,
-                              method = "ML")
 
-summary(m_disp_meta_Tmax)
 
-ggplot(d_dispersalTmax, aes(x = Thi_rel, y = OR_dispersal, col = Temp.contr))+
+ggplot(d_dispersalTrel, aes(x = rel_Thot.Tmax, y = OR_dispersal))+
+  geom_point()+
+  geom_smooth(method = "lm")+
+  theme_classic()
+
+ggplot(d_dispersalTrel, aes(x = rel_Thot.Topt, y = OR_dispersal))+
   geom_point()+
   geom_smooth(method = "lm")+
   theme_classic()
